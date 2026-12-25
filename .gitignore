@@ -1,0 +1,8 @@
+node_modules/
+out/
+work/
+chunks/
+*.mp4
+.env
+.env.*
+!.env.example
