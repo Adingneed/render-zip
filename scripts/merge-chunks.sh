@@ -27,17 +27,24 @@ done
 
 mkdir -p "$(dirname "$OUTPUT")"
 
-# Cara cepat: stream copy (tanpa re-encode). Chunk dari render yang sama
-# seharusnya identik codec/resolusi/fps sehingga ini berhasil.
-if ffmpeg -y -v error -f concat -safe 0 -i "$LIST_FILE" -c copy "$OUTPUT"; then
-  echo "Merge stream-copy berhasil."
-else
-  echo "Stream copy gagal, fallback re-encode libx264 + AAC..." >&2
-  ffmpeg -y -v error -f concat -safe 0 -i "$LIST_FILE" \
-    -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium \
-    -c:a aac -b:a 192k -movflags +faststart "$OUTPUT"
-  echo "Merge re-encode berhasil."
-fi
+# Gabung dengan concat FILTER + re-encode, timestamp dinormalisasi.
+# Concat demuxer stream-copy terbukti merusak timestamp chunk Remotion
+# (durasi final menyusut ~separuh, video ngebut 2x) — jangan dipakai.
+FPS="$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "${CHUNKS[0]}" | awk -F/ '{if ($2>0) printf "%.0f", $1/$2; else print 30}')"
+[ -z "$FPS" ] && FPS=30
+echo "FPS chunk terdeteksi: $FPS"
+INPUTS=(); FILTER=""
+for i in "${!CHUNKS[@]}"; do
+  INPUTS+=(-i "${CHUNKS[$i]}")
+  FILTER+="[$i:v]setpts=PTS-STARTPTS,fps=$FPS[v$i];[$i:a]asetpts=PTS-STARTPTS[a$i];"
+done
+for i in "${!CHUNKS[@]}"; do FILTER+="[v$i][a$i]"; done
+FILTER+="concat=n=${#CHUNKS[@]}:v=1:a=1[vout][aout]"
+ffmpeg -y -v error "${INPUTS[@]}" -filter_complex "$FILTER" \
+  -map "[vout]" -map "[aout]" -r "$FPS" \
+  -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium \
+  -c:a aac -b:a 192k -movflags +faststart "$OUTPUT"
+echo "Merge concat-filter berhasil."
 
 echo "Verifikasi ffprobe:"
 ffprobe -v error -show_entries format=duration,size \
