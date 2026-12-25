@@ -177,15 +177,15 @@ jobs:
         working-directory: ${{ steps.project.outputs.root }}
         run: |
           set -euo pipefail
-          if [ "${{ steps.deps-cache.outputs.cache-hit }}" = "true" ] && [ -d node_modules ]; then
-            echo "Cache hit: node_modules dipulihkan, lewati npm install."
+          if [ -d node_modules/@remotion ] && [ -d node_modules/.remotion ]; then
+            echo "Cache ter-restore: node_modules dan Chrome ada, lewati npm install dan download Chrome."
           elif [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
           else
             npm install --no-audit --no-fund
           fi
-          # Pastikan Chrome headless Remotion tersedia
-          npx remotion browser ensure || true
+          # Pastikan Chrome headless Remotion tersedia (lewati bila dari cache)
+          if [ -d node_modules/.remotion ]; then echo "Chrome dari cache, lewati download."; else npx remotion browser ensure || true; fi
 
       - name: Render chunk frame ${{ matrix.start }}-${{ matrix.end }}
         working-directory: ${{ steps.project.outputs.root }}
