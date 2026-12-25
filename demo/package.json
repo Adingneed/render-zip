@@ -1,0 +1,1 @@
+{"dependencies":{"@remotion/cli":"4.0.551","react":"19.3.1","react-dom":"19.3.1","remotion":"4.0.551"},"devDependencies":{"@types/react":"^19.0.0","typescript":"^5.7.0"},"name":"demo-render-studio","private":true,"scripts":{"render":"remotion render Demo out/demo.mp4","studio":"remotion studio"},"version":"1.0.0"}
