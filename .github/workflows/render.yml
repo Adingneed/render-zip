@@ -70,12 +70,12 @@ jobs:
       - name: Baca konfigurasi (render-config.json + override tombol manual)
         id: config
         env:
-          INPUT_COMPOSITION_ID: ${{ needs.prepare.outputs.composition_id }}
+          INPUT_COMPOSITION_ID: ${{ inputs.composition_id }}
           INPUT_TOTAL_FRAMES: ${{ inputs.total_frames }}
           INPUT_CHUNKS: ${{ inputs.chunks }}
-          INPUT_ZIP_PATH: ${{ needs.prepare.outputs.zip_path }}
-          INPUT_ZIP_URL: ${{ needs.prepare.outputs.zip_url }}
-          INPUT_PROPS_JSON: ${{ needs.prepare.outputs.props_json }}
+          INPUT_ZIP_PATH: ${{ inputs.zip_path }}
+          INPUT_ZIP_URL: ${{ inputs.zip_url }}
+          INPUT_PROPS_JSON: ${{ inputs.props_json }}
         run: |
           set -euo pipefail
           # Trigger push: inputs kosong -> pakai render-config.json.
