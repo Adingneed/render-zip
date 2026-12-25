@@ -153,8 +153,20 @@ jobs:
           echo "Root project: $ROOT"
           echo "root=$ROOT" >> "$GITHUB_OUTPUT"
 
+      - name: Cache dependensi project dan Chrome Remotion
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.project.outputs.root }}/node_modules
+            ~/.npm
+          key: remotion-deps-${{ hashFiles('work/project.zip') }}
+          restore-keys: |
+            remotion-deps-
+
       - name: Install dependensi sistem untuk Chrome headless
         run: |
+          if command -v ffmpeg >/dev/null && dpkg -s libnss3 >/dev/null 2>&1; then echo "Dependensi sistem sudah ada, lewati apt."; exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 \
             libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
@@ -165,7 +177,9 @@ jobs:
         working-directory: ${{ steps.project.outputs.root }}
         run: |
           set -euo pipefail
-          if [ -f package-lock.json ]; then
+          if [ "${{ steps.deps-cache.outputs.cache-hit }}" = "true" ] && [ -d node_modules ]; then
+            echo "Cache hit: node_modules dipulihkan, lewati npm install."
+          elif [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
           else
             npm install --no-audit --no-fund
@@ -210,7 +224,7 @@ jobs:
           path: chunks
           merge-multiple: true
       - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        run: command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Merge dan verifikasi
         run: |
           set -euo pipefail
