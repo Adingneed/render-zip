@@ -1,0 +1,226 @@
+name: Render Video
+
+# Studio render gratis: upload zip project ke inbox/, lalu pencet
+# Actions > Render Video > Run workflow. Video dipecah per chunk dan
+# dirender paralel di banyak runner, lalu digabung jadi satu MP4.
+on:
+  # Jalur otomatis: push zip ke inbox/ (atau ubah render-config.json)
+  # langsung memicu render, tanpa pencet tombol.
+  push:
+    paths:
+      - "inbox/**"
+      - "render-config.json"
+  # Jalur manual: tombol Actions > Render Video > Run workflow.
+  workflow_dispatch:
+    inputs:
+      composition_id:
+        description: "ID composition Remotion (contoh: Demo)"
+        required: true
+        default: "Demo"
+        type: string
+      total_frames:
+        description: "Total frame composition (durasi detik x fps, contoh 60 detik x 30fps = 1800)"
+        required: true
+        default: 90
+        type: number
+      chunks:
+        description: "Jumlah mesin paralel (8 = seimbang; maks 20 di plan gratis)"
+        required: true
+        default: 8
+        type: number
+      zip_path:
+        description: "Path zip project di repo"
+        required: true
+        default: "inbox/project.zip"
+        type: string
+      zip_url:
+        description: "Opsional: URL publik langsung ke file .zip (mengalahkan zip_path bila diisi)"
+        required: false
+        default: ""
+        type: string
+      props_json:
+        description: 'Opsional: props JSON untuk composition, contoh {"title":"Halo"}'
+        required: false
+        default: "{}"
+        type: string
+
+# Render yang sedang jalan tidak dibatalkan oleh render baru.
+concurrency:
+  group: render-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Siapkan rencana chunk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      composition_id: ${{ steps.config.outputs.composition_id }}
+      total_frames: ${{ steps.config.outputs.total_frames }}
+      chunks: ${{ steps.config.outputs.chunks }}
+      zip_path: ${{ steps.config.outputs.zip_path }}
+      zip_url: ${{ steps.config.outputs.zip_url }}
+      props_json: ${{ steps.config.outputs.props_json }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Baca konfigurasi (render-config.json + override tombol manual)
+        id: config
+        env:
+          INPUT_COMPOSITION_ID: ${{ needs.prepare.outputs.composition_id }}
+          INPUT_TOTAL_FRAMES: ${{ inputs.total_frames }}
+          INPUT_CHUNKS: ${{ inputs.chunks }}
+          INPUT_ZIP_PATH: ${{ needs.prepare.outputs.zip_path }}
+          INPUT_ZIP_URL: ${{ needs.prepare.outputs.zip_url }}
+          INPUT_PROPS_JSON: ${{ needs.prepare.outputs.props_json }}
+        run: |
+          set -euo pipefail
+          # Trigger push: inputs kosong -> pakai render-config.json.
+          # Tombol manual: input yang diisi mengalahkan config.
+          if [ "${{ github.event_name }}" = "push" ]; then
+            unset INPUT_COMPOSITION_ID INPUT_TOTAL_FRAMES INPUT_CHUNKS INPUT_ZIP_PATH INPUT_ZIP_URL INPUT_PROPS_JSON
+          fi
+          node scripts/read-config.mjs --config render-config.json --github-output
+      - name: Validasi input dan hitung rentang frame per chunk
+        id: plan
+        env:
+          TOTAL_FRAMES: ${{ steps.config.outputs.total_frames }}
+          CHUNKS: ${{ steps.config.outputs.chunks }}
+          ZIP_PATH: ${{ steps.config.outputs.zip_path }}
+          ZIP_URL: ${{ steps.config.outputs.zip_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ZIP_URL" ] && [ ! -f "$ZIP_PATH" ]; then
+            if [ -f demo/package.json ]; then echo "Zip belum ada, pakai demo bawaan."; mkdir -p inbox; (cd demo && zip -qr ../inbox/project.zip . -x 'node_modules/*'); else echo "::error::Zip tidak ketemu di '$ZIP_PATH'. Upload zip project ke folder inbox/ (Add file > Upload files), atau isi zip_url."; exit 1; fi
+          fi
+          MATRIX="$(node scripts/plan-chunks.mjs --total "$TOTAL_FRAMES" --chunks "$CHUNKS")"
+          echo "Rencana chunk: $MATRIX"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+      - name: Scan secret di zip (repo publik, gagalkan sebelum ekstrak)
+        env:
+          ZIP_PATH: ${{ steps.config.outputs.zip_path }}
+          ZIP_URL: ${{ steps.config.outputs.zip_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          if [ -n "$ZIP_URL" ]; then
+            curl -L --fail --retry 3 -o work/project.zip "$ZIP_URL"
+            node scripts/scan-secrets.mjs --zip work/project.zip
+          else
+            node scripts/scan-secrets.mjs --zip "$ZIP_PATH"
+          fi
+
+  render:
+    name: Render chunk ${{ matrix.index }} (frame ${{ matrix.start }}-${{ matrix.end }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Ambil zip project
+        env:
+          ZIP_PATH: ${{ needs.prepare.outputs.zip_path }}
+          ZIP_URL: ${{ needs.prepare.outputs.zip_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          if [ -n "$ZIP_URL" ]; then
+            echo "Download zip dari URL..."
+            curl -L --fail --retry 3 -o work/project.zip "$ZIP_URL"
+          else
+            if [ -f "$ZIP_PATH" ]; then cp "$ZIP_PATH" work/project.zip; elif [ -f demo/package.json ]; then (cd demo && zip -qr ../work/project.zip . -x 'node_modules/*'); else echo "::error::Zip tidak ketemu"; exit 1; fi
+          fi
+          ls -lh work/project.zip
+
+      - name: Scan secret di zip sebelum ekstrak
+        run: node scripts/scan-secrets.mjs --zip work/project.zip
+
+      - name: Unzip aman dan cari root project
+        id: project
+        run: |
+          set -euo pipefail
+          ROOT="$(node scripts/prepare-project.mjs --zip work/project.zip --out work/project)"
+          echo "Root project: $ROOT"
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependensi sistem untuk Chrome headless
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libatspi2.0-0 || true
+          sudo apt-get install -y -qq libasound2t64 || sudo apt-get install -y -qq libasound2 || true
+
+      - name: Install dependensi project
+        working-directory: ${{ steps.project.outputs.root }}
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          # Pastikan Chrome headless Remotion tersedia
+          npx remotion browser ensure || true
+
+      - name: Render chunk frame ${{ matrix.start }}-${{ matrix.end }}
+        working-directory: ${{ steps.project.outputs.root }}
+        env:
+          COMPOSITION_ID: ${{ needs.prepare.outputs.composition_id }}
+          PROPS_JSON: ${{ needs.prepare.outputs.props_json }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          printf '%s' "$PROPS_JSON" > "$GITHUB_WORKSPACE/work/props.json"
+          npx remotion render "$COMPOSITION_ID" \
+            "$GITHUB_WORKSPACE/out/chunk-${{ matrix.index }}.mp4" \
+            --frames=${{ matrix.start }}-${{ matrix.end }} \
+            --props="$GITHUB_WORKSPACE/work/props.json"
+          ls -lh "$GITHUB_WORKSPACE/out/"
+
+      - name: Upload artifact chunk
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.index }}
+          path: out/chunk-${{ matrix.index }}.mp4
+          retention-days: 7
+          if-no-files-found: error
+
+  merge:
+    name: Gabung chunk jadi MP4 final
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download semua chunk
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: chunks
+          merge-multiple: true
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Merge dan verifikasi
+        run: |
+          set -euo pipefail
+          ls -lh chunks/
+          bash scripts/merge-chunks.sh chunks out/final.mp4
+          ls -lh out/final.mp4
+      - name: Upload MP4 final
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-final
+          path: out/final.mp4
+          retention-days: 14
+          if-no-files-found: error
