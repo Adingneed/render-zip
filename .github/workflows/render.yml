@@ -177,8 +177,8 @@ jobs:
         working-directory: ${{ steps.project.outputs.root }}
         run: |
           set -euo pipefail
-          if [ -d node_modules/@remotion ] && [ -d node_modules/.remotion ]; then
-            echo "Cache ter-restore: node_modules dan Chrome ada, lewati npm install dan download Chrome."
+          if [ -d node_modules/@remotion ] && [ -d node_modules/.remotion ] && node -e "const fs=require('fs');const deps={...require('./package.json').dependencies,...require('./package.json').devDependencies};const missing=Object.keys(deps||{}).filter(d=>!fs.existsSync('node_modules/'+d));if(missing.length){console.log('Dependensi belum ada di cache:',missing.join(','));process.exit(1)}"; then
+            echo "Cache ter-restore: node_modules lengkap dan Chrome ada, lewati npm install dan download Chrome."
           elif [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
           else
