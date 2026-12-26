@@ -33,17 +33,31 @@ mkdir -p "$(dirname "$OUTPUT")"
 FPS="$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "${CHUNKS[0]}" | awk -F/ '{if ($2>0) printf "%.0f", $1/$2; else print 30}')"
 [ -z "$FPS" ] && FPS=30
 echo "FPS chunk terdeteksi: $FPS"
+# Chunk tanpa audio (mis. VFX saja) tidak punya stream :a — deteksi dulu,
+# jangan asumsikan audio selalu ada (penyebab gagal merge run #24).
+HAS_AUDIO="$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "${CHUNKS[0]}" | head -1)"
 INPUTS=(); FILTER=""
 for i in "${!CHUNKS[@]}"; do
   INPUTS+=(-i "${CHUNKS[$i]}")
-  FILTER+="[$i:v]setpts=PTS-STARTPTS,fps=$FPS[v$i];[$i:a]asetpts=PTS-STARTPTS[a$i];"
+  FILTER+="[$i:v]setpts=PTS-STARTPTS,fps=$FPS[v$i];"
+  [ -n "$HAS_AUDIO" ] && FILTER+="[$i:a]asetpts=PTS-STARTPTS[a$i];"
 done
-for i in "${!CHUNKS[@]}"; do FILTER+="[v$i][a$i]"; done
-FILTER+="concat=n=${#CHUNKS[@]}:v=1:a=1[vout][aout]"
-ffmpeg -y -v error "${INPUTS[@]}" -filter_complex "$FILTER" \
-  -map "[vout]" -map "[aout]" -r "$FPS" \
-  -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium \
-  -c:a aac -b:a 192k -movflags +faststart "$OUTPUT"
+if [ -n "$HAS_AUDIO" ]; then
+  for i in "${!CHUNKS[@]}"; do FILTER+="[v$i][a$i]"; done
+  FILTER+="concat=n=${#CHUNKS[@]}:v=1:a=1[vout][aout]"
+  ffmpeg -y -v error "${INPUTS[@]}" -filter_complex "$FILTER" \
+    -map "[vout]" -map "[aout]" -r "$FPS" \
+    -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium \
+    -c:a aac -b:a 192k -movflags +faststart "$OUTPUT"
+else
+  echo "Chunk tanpa audio: merge video saja."
+  for i in "${!CHUNKS[@]}"; do FILTER+="[v$i]"; done
+  FILTER+="concat=n=${#CHUNKS[@]}:v=1:a=0[vout]"
+  ffmpeg -y -v error "${INPUTS[@]}" -filter_complex "$FILTER" \
+    -map "[vout]" -r "$FPS" \
+    -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium \
+    -movflags +faststart "$OUTPUT"
+fi
 echo "Merge concat-filter berhasil."
 
 echo "Verifikasi ffprobe:"
