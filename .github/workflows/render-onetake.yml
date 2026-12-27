@@ -125,7 +125,7 @@ jobs:
           ls -lh chunks/
           mkdir -p out
           # Urut numerik chunk-0..chunk-9, bukan leksikografik.
-          ls chunks/chunk-*.mp4 | sort -t- -k2 -n | sed "s/^/file '$PWD\//;s/$/'/" > out/concat.txt
+          ls chunks/chunk-*.mp4 | sort -t- -k2 -n | sed "s|^|file '$PWD/|;s|$|'|" > out/concat.txt
           cat out/concat.txt
           base64 -d "$PKG/audio-v2.wav.b64" > out/audio-v2.wav
           ffprobe -v error -show_entries format=duration -of csv=p=0 out/audio-v2.wav
