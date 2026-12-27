@@ -35,8 +35,8 @@ export function resolveConfig(fileConfig, env) {
   if (!Number.isInteger(cfg.total_frames) || cfg.total_frames < 1) {
     throw new Error(`total_frames harus bilangan bulat >= 1, dapat: ${cfg.total_frames}`);
   }
-  if (!Number.isInteger(cfg.chunks) || cfg.chunks < 1 || cfg.chunks > 20) {
-    throw new Error(`chunks harus 1-20, dapat: ${cfg.chunks}`);
+  if (!Number.isInteger(cfg.chunks) || cfg.chunks < 1 || cfg.chunks > 60) {
+    throw new Error(`chunks harus 1-60, dapat: ${cfg.chunks}`);
   }
   if (typeof cfg.props_json !== "string") cfg.props_json = JSON.stringify(cfg.props_json);
   JSON.parse(cfg.props_json); // validasi props JSON valid
