@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<!-- Boom Clap v3 - onetake (PolyForm Noncommercial 1.0.0, pemakaian personal user) x three.js 0.188
+     Satu take di atas meja kertas 3D: kartu kata kertas jatuh dan distempel, jantung coretan
+     membawa tiap boundary, kamera operator mengejar dengan lag/lean/settle. f(t) murni. -->
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Boom Clap - onetake x three.js</title>
+<style>
+  html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:#f3ecdc}
+  #gl{position:absolute;inset:0}
+  #vig{position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(ellipse 118% 96% at 44% 40%, rgba(255,252,242,.14) 0%, rgba(0,0,0,0) 52%, rgba(96,72,44,.22) 100%)}
+  #hud{position:absolute;right:14px;bottom:10px;font:13px monospace;color:#b0513f;display:none}
+</style>
+</head>
+<body>
+<div id="gl"></div><div id="vig"></div><div id="hud"></div>
+<script src="motion.js"></script>
+<script src="three.bundle.js"></script>
+<script src="paper.js"></script>
+<script src="font_stamp.js"></script>
+<script src="font_hand.js"></script>
+<script>
+'use strict';
+const clamp = OM.clamp, lerp = OM.lerp, seg = OM.seg, sstep = OM.sstep, spring = OM.spring;
+const DUR = 12.672, FPS = 30;
+const INK = '#37312a', BRICK = '#b0513f', ROSE = '#c98a7a', KRAFT = '#dcc69e', PENCIL = '#a89a7d';
+
+// timing lirik: onset terukur v2, segmen kontinu audio-v2.wav
+const T = { must:0.86, be:1.18, love:1.42, boom1:2.07, clap1:2.72,
+  sound:3.22, heart:4.12, beat:4.62, on1:5.42, on2:6.02, on3:6.50, andon:6.78,
+  boom2:7.23, clap2:7.84, you:8.42, good:9.30, come1:9.62, tome1:10.30,
+  come2:11.08, tome2:11.64, now:12.22, whip:12.40, home:12.60 };
+const RESET = 12.53; // di bawah smear whip pulang, meja kembali ke keadaan frame-1 (loop)
+
+// ---------- renderer / scene / cahaya meja satu arah ----------
+const renderer = new THREE.WebGLRenderer({ antialias:true, preserveDrawingBuffer:true });
+renderer.setPixelRatio(window.devicePixelRatio || 1);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.12;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.getElementById('gl').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf3ecdc);
+scene.fog = new THREE.Fog(0xf3ecdc, 10, 22);
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth/window.innerHeight, 0.1, 60); // FOV dikunci
+
+scene.add(new THREE.HemisphereLight(0xfff6e6, 0xc9b48f, 0.85));
+const sun = new THREE.DirectionalLight(0xfff1dd, 2.6); // satu cahaya meja, bayangan nyata
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -4.2; sun.shadow.camera.right = 4.2;
+sun.shadow.camera.top = 4.2; sun.shadow.camera.bottom = -4.2;
+sun.shadow.camera.near = 1; sun.shadow.camera.far = 22;
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02; sun.shadow.radius = 4;
+scene.add(sun); scene.add(sun.target);
+
+// ---------- tekstur canvas: kertas sobek + stempel / tulisan tangan ----------
+function rng(seed){ return OM.rng(seed); }
+function paperShape(ctx, w, h, seed, fill){
+  const r = rng(seed), m = 14, pts = [];
+  for (let i=0;i<=22;i++) pts.push([m + (w-2*m)*i/22, m + (r()-0.5)*16]);
+  for (let i=1;i<=8;i++)  pts.push([w-m + (r()-0.5)*16, m + (h-2*m)*i/8]);
+  for (let i=22;i>=0;i--) pts.push([m + (w-2*m)*i/22, h-m + (r()-0.5)*16]);
+  for (let i=8;i>=1;i--)  pts.push([m + (r()-0.5)*16, m + (h-2*m)*i/8]);
+  ctx.beginPath();
+  pts.forEach((p,i)=> i ? ctx.lineTo(p[0],p[1]) : ctx.moveTo(p[0],p[1]));
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+  ctx.strokeStyle = 'rgba(120,96,58,.55)'; ctx.lineWidth = 3; ctx.stroke();
+  // serat kertas
+  ctx.save(); ctx.clip();
+  for (let i=0;i<900;i++){
+    ctx.fillStyle = 'rgba(' + (r()<0.5?'255,250,238':'140,112,72') + ',' + (0.05+r()*0.09) + ')';
+    ctx.fillRect(r()*w, r()*h, 1+r()*7, 1.4);
+  }
+  ctx.restore();
+}
+function stampText(ctx, word, cx, cy, px, color, seed){
+  const r = rng(seed);
+  ctx.font = '900 ' + px + 'px StampCond'; ctx.textBaseline = 'middle';
+  const widths = [...word].map(ch => ctx.measureText(ch).width + px*0.045);
+  const total = widths.reduce((a,b)=>a+b,0);
+  let x = cx - total/2;
+  [...word].forEach((ch,i)=>{
+    ctx.save();
+    ctx.translate(x + widths[i]/2, cy + (r()-0.5)*px*0.07);
+    ctx.rotate((r()-0.5)*0.085);
+    ctx.fillStyle = color; ctx.globalAlpha = 0.94;
+    ctx.textAlign = 'center';
+    ctx.fillText(ch, 0, 0);
+    ctx.globalAlpha = 0.35; ctx.fillText(ch, 2.5, 1.8); // tinta dobel stempel
+    ctx.restore();
+    x += widths[i];
+  });
+  ctx.globalAlpha = 1;
+}
+function makeTex(w, h, draw){
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  return tex;
+}
+function cardTexture(word, paper, ink, seed){
+  return makeTex(1024, 448, (ctx,w,h)=>{
+    paperShape(ctx, w, h, seed, paper);
+    let px = 300;
+    ctx.font = '900 ' + px + 'px StampCond';
+    const tw = ctx.measureText(word).width;
+    if (tw > w*0.86) px = Math.floor(px * w*0.86/tw);
+    stampText(ctx, word, w/2, h/2 + 8, px, ink, seed+7);
+    const r2 = rng(seed+13); ctx.globalCompositeOperation = 'destination-out';
+    for (let i=0;i<2600;i++){ ctx.globalAlpha = 0.16+r2()*0.3; ctx.fillRect(r2()*w, r2()*h, 1+r2()*4, 1+r2()*3); }
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  });
+}
+function handTexture(text, ink, seed){
+  return makeTex(1024, 256, (ctx,w,h)=>{
+    const r = rng(seed);
+    let px = 200; ctx.font = px + 'px HandNote';
+    const tw = ctx.measureText(text).width;
+    if (tw > w*0.92) px = Math.floor(px * w*0.92/tw);
+    ctx.font = px + 'px HandNote'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.save(); ctx.translate(w/2, h/2); ctx.rotate((r()-0.5)*0.03);
+    ctx.fillStyle = ink; ctx.globalAlpha = 0.92;
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  });
+}
+function heartTexture(){
+  return makeTex(512, 512, (ctx)=>{
+    const r = rng(4242), pts = [];
+    for (let i=0;i<=44;i++){
+      const a = i/44*Math.PI*2;
+      const hx = 16*Math.pow(Math.sin(a),3);
+      const hy = 13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a);
+      pts.push([256 + hx*13.2 + (r()-0.5)*7, 250 - hy*13.2 + (r()-0.5)*7]);
+    }
+    const path = ()=>{ ctx.beginPath(); pts.forEach((p,i)=> i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])); ctx.closePath(); };
+    ctx.save(); path(); ctx.clip();
+    ctx.strokeStyle = 'rgba(201,138,122,.75)'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    for (let i=0;i<17;i++){ ctx.beginPath(); ctx.moveTo(96+i*19, 96+Math.abs(i-8)*11); ctx.lineTo(150+i*19, 420-Math.abs(i-8)*8); ctx.stroke(); }
+    ctx.restore();
+    path(); ctx.strokeStyle = BRICK; ctx.lineWidth = 17; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.save(); ctx.translate(6,5); path();
+    ctx.strokeStyle = 'rgba(176,81,63,.45)'; ctx.lineWidth = 7; ctx.stroke(); ctx.restore();
+  });
+}
+function tapeTexture(){
+  return makeTex(512, 128, (ctx,w,h)=>{
+    paperShape(ctx, w, h, 99, 'rgba(196,146,128,.62)');
+    ctx.strokeStyle = 'rgba(255,248,238,.34)'; ctx.lineWidth = 6;
+    [-34,-12,12,34].forEach((dy,i)=>{ ctx.beginPath(); ctx.moveTo(14, h/2+dy); ctx.lineTo(w-14, h/2+dy+(i%2?5:-5)); ctx.stroke(); });
+  });
+}
+function lineTexture(){
+  return makeTex(1024, 96, (ctx,w,h)=>{
+    const r = rng(31);
+    ctx.strokeStyle = BRICK; ctx.lineWidth = 26; ctx.lineCap = 'round'; ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    for (let i=0;i<=28;i++){
+      const x = 24 + (w-48)*i/28, y = h/2 + Math.sin(i*1.55)*9 + (r()-0.5)*7;
+      i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+    }
+    ctx.stroke();
+  });
+}
+
+// ---------- meja kertas ----------
+let deskMat;
+function buildDesk(paperTex){
+  paperTex.wrapS = paperTex.wrapT = THREE.MirroredRepeatWrapping;
+  paperTex.repeat.set(3.4, 1.5); paperTex.colorSpace = THREE.SRGBColorSpace; paperTex.anisotropy = 8;
+  deskMat = new THREE.MeshLambertMaterial({ map:paperTex, color:0xf6ecd8 });
+  const desk = new THREE.Mesh(new THREE.PlaneGeometry(30, 11), deskMat);
+  desk.rotation.x = -Math.PI/2; desk.position.set(2.4, 0, 0);
+  desk.receiveShadow = true;
+  scene.add(desk);
+}
+
+// ---------- elemen: kartu kertas berketebalan, tinta di meja, selotip ----------
+const els = {};   // id -> {group, w, h, x, z, rot, t0, zeta, drop, kind}
+function addCard(id, tex, w, h, x, z, rot, t0, zeta, opts){
+  opts = opts || {};
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(w, 0.028, h),
+    new THREE.MeshLambertMaterial({ color: opts.body || 0xe4d3ac }));
+  body.castShadow = true; body.receiveShadow = true;
+  const top = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.MeshLambertMaterial({ map:tex, transparent:true, alphaTest:0.04 }));
+  top.rotation.x = -Math.PI/2; top.position.y = 0.016; top.receiveShadow = true;
+  g.add(body); g.add(top);
+  g.position.set(x, 0.02, z);
+  scene.add(g);
+  els[id] = { id, group:g, w, h, x, z, rot, t0, zeta, kind:'card', lift:opts.lift||0, push:opts.push||null };
+  return els[id];
+}
+function addInk(id, tex, w, h, x, z, rot, t0, zeta, push){
+  const g = new THREE.Group();
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.MeshLambertMaterial({ map:tex, transparent:true, alphaTest:0.03,
+      polygonOffset:true, polygonOffsetFactor:-2 }));
+  m.rotation.x = -Math.PI/2; m.position.y = 0.012; m.receiveShadow = true;
+  g.add(m); g.position.set(x, 0, z); scene.add(g);
+  els[id] = { group:g, w, h, x, z, rot, t0, zeta, kind:'ink', push:push||null };
+  return els[id];
+}
+function addTape(id, x, y, z, rotY, tilt, s){
+  const tex = tapeTexture();
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(1.15*s, 0.012, 0.3*s),
+    new THREE.MeshLambertMaterial({ map:tex, transparent:true, alphaTest:0.05 }));
+  m.castShadow = true;
+  const g = new THREE.Group(); g.add(m); g.position.set(x,y,z);
+  g.rotation.y = rotY; g.rotation.z = tilt;
+  scene.add(g);
+  els[id] = { group:g, w:1.15*s, h:0.3*s, x, z, rot:rotY, t0:-9, zeta:0.5, kind:'tape', y, tilt };
+  return els[id];
+}
+function addScrap(id, x, y, z, rotY, tilt, s, seed){
+  const tex = makeTex(512, 384, (ctx,w,h)=> paperShape(ctx,w,h,seed,'#ead9b8'));
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95*s, 0.016, 0.7*s),
+    new THREE.MeshLambertMaterial({ map:tex, transparent:true, alphaTest:0.05 }));
+  m.castShadow = true; m.receiveShadow = true;
+  const g = new THREE.Group(); g.add(m); g.position.set(x,y,z);
+  g.rotation.y = rotY; g.rotation.x = tilt;
+  scene.add(g);
+  els[id] = { group:g, w:0.95*s, h:0.7*s, x, z, rot:rotY, t0:-9, zeta:0.5, kind:'scrap', y, tilt };
+  return els[id];
+}
+
+function buildScene(){
+  // hook: this must be (tulisan tangan, per kata) + LOVE pensil -> ditinta
+  addInk('this', handTexture('this', INK, 5), 1.1, 0.34, -4.5, -1.05, 0.03, -9, 0.45);
+  addInk('must', handTexture('must', INK, 6), 1.2, 0.34, -3.62, -1.08, -0.02, T.must, 0.45);
+  addInk('be',   handTexture('be', INK, 7),   0.7, 0.34, -2.85, -1.05, 0.04, T.be, 0.45);
+  addCard('lovePencil', cardTexture('LOVE', '#efe3c8', PENCIL, 61), 2.55, 1.12, -3.7, 0.15, 0.035, -9, 0.42, { push:[T.boom1,-0.55,0.42,-0.07,0.82] });
+  addCard('love',       cardTexture('LOVE', '#f2e4c4', BRICK, 61),  2.55, 1.12, -3.7, 0.15, 0.035, T.love, 0.40, { lift:0.012, push:[T.boom1,-0.55,0.42,-0.07,0.82] });
+  // underline coretan tumbuh ke kanan: carry menuju BOOM
+  addInk('underline', lineTexture(), 2.5, 0.24, -3.6, 1.0, 0.01, 1.62, 0.5);
+
+  addCard('boom1', cardTexture('BOOM!', KRAFT, INK, 31),   2.35, 1.02, -1.15, -0.25, -0.045, T.boom1, 0.36, { push:[T.heart,-0.32,-0.38,0.05,0.84] });
+  addCard('clap1', cardTexture('CLAP!', '#f2e4c4', BRICK, 41), 1.95, 0.86, -0.95, 1.05, 0.04, T.clap1, 0.36, { push:[T.sound,-0.28,0.34,-0.05,0.84] });
+
+  addInk('sound', handTexture('the sound of my', INK, 9), 2.6, 0.38, 0.85, -1.05, 0.02, T.sound, 0.45);
+  addCard('heartWord', cardTexture('HEART', '#f2e4c4', BRICK, 51), 2.25, 0.99, 0.9, 0.1, -0.035, T.heart, 0.42, { push:[T.on1,-0.3,-0.3,0.04,0.84] });
+
+  addInk('beat', handTexture('the beat goes', INK, 12), 2.4, 0.38, 2.95, -1.05, -0.03, T.beat, 0.45);
+  addCard('on1', cardTexture('ON', '#f2e4c4', INK, 71),   1.08, 0.82, 2.35, 0.3, 0.09, T.on1, 0.42, { push:[T.boom2,-0.2,-0.28,0.04,0.94] });
+  addCard('on2', cardTexture('ON', KRAFT, BRICK, 72),     1.08, 0.82, 3.4, 0.65, -0.07, T.on2, 0.42, { push:[T.boom2,-0.15,0.3,-0.04,0.94] });
+  addCard('on3', cardTexture('ON', '#f2e4c4', INK, 73),   1.08, 0.82, 4.45, 0.28, 0.05, T.on3, 0.42, { push:[T.boom2,-0.25,-0.3,0.05,0.94] });
+  addInk('andon', handTexture('and on', INK, 16), 1.3, 0.34, 3.45, 1.42, 0.02, T.andon, 0.45);
+
+  addCard('boom2', cardTexture('BOOM!', KRAFT, INK, 37),   2.35, 1.02, 6.0, -0.25, 0.04, T.boom2, 0.36, { push:[T.good,-0.3,-0.36,-0.05,0.84] });
+  addCard('clap2', cardTexture('CLAP!', '#f2e4c4', BRICK, 43), 1.95, 0.86, 6.2, 1.05, -0.04, T.clap2, 0.36, { push:[T.you,-0.26,0.32,0.05,0.84] });
+
+  addInk('you', handTexture('you make me feel', INK, 19), 2.7, 0.38, 7.85, -1.05, 0.02, T.you, 0.45);
+  addCard('good', cardTexture('GOOD!', '#f2e4c4', BRICK, 81), 2.15, 0.95, 7.9, 0.12, -0.04, T.good, 0.42, { push:[T.come1,-0.3,-0.3,0.04,0.84] });
+  addInk('goodline', lineTexture(), 1.9, 0.22, 7.9, 0.98, -0.01, 9.5, 0.5);
+
+  addCard('come1', cardTexture('COME ON', '#f2e4c4', INK, 91),   2.55, 1.06, 9.85, -0.05, 0.035, T.come1, 0.42);
+  addInk('tome1', handTexture('to me', INK, 22), 1.3, 0.34, 9.7, 0.95, -0.02, T.tome1, 0.45, [T.tome2,-0.85,0.42]);
+  addCard('come2', cardTexture('COME ON', KRAFT, BRICK, 92),     2.55, 1.06, 9.92, 0.02, -0.03, T.come2, 0.40, { lift:0.014 });
+  addInk('tome2', handTexture('to me', INK, 25), 1.3, 0.34, 9.45, 1.02, 0.03, T.tome2, 0.45);
+  addCard('now', cardTexture('NOW!', '#f2e4c4', INK, 95), 1.6, 0.82, 11.05, 1.0, 0.07, T.now, 0.38);
+
+  // jantung coretan: pembawa boundary, lahir di titik hentak CLAP1
+  const hg = new THREE.Group();
+  const hm = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.92, 0.92),
+    new THREE.MeshLambertMaterial({ map:heartTexture(), transparent:true,
+      alphaTest:0.03, side:THREE.DoubleSide }));
+  hm.rotation.x = -Math.PI/2; hm.position.y = 0.03; hm.castShadow = true;
+  hg.add(hm); scene.add(hg);
+  els.heart = { group:hg, w:0.92, h:0.92, x:-0.35, z:0.95, rot:-0.07, t0:T.clap1, zeta:0.4, kind:'heart' };
+
+  // lapisan parallax: selotip + sobekan kosong dekat kamera (bawah) & jauh (atas)
+  addTape('tapeFg1', -2.6, 0.34, 2.55, 0.5, 0.16, 1.25);
+  addTape('tapeFg2',  3.4, 0.42, 2.75, -0.4, -0.12, 1.4);
+  addTape('tapeFg3',  8.6, 0.36, 2.6, 0.45, 0.14, 1.3);
+  addScrap('scrapFg1', 0.6, 0.3, 2.9, -0.5, 0.2, 1.15, 201);
+  addScrap('scrapFg2', 6.2, 0.38, 3.0, 0.6, -0.16, 1.3, 202);
+  addScrap('scrapBg1', -4.6, 0.05, -2.15, 0.4, 0.03, 1.5, 203);
+  addScrap('scrapBg2',  1.6, 0.05, -2.3, -0.35, 0.02, 1.7, 204);
+  addScrap('scrapBg3',  7.4, 0.05, -2.2, 0.5, 0.03, 1.55, 205);
+  addTape('tapeBg1', 4.9, 0.06, -2.0, -0.55, 0.02, 1.5);
+}
+
+// ---------- koreografi kamera operator (onetake: keyed, but operated) ----------
+// keys: look point di meja (x,z), zoom = skala jarak, rot = roll operator
+const KEYS = [
+  { t:0.00, x:-3.70, y:0.05, zoom:0.97, rot: 0.004 },
+  { t:1.45, x:-3.65, y:0.12, zoom:0.84, rot:-0.006, curve:OM.ease.sineInOut },
+  { t:1.98, x:-3.10, y:0.30, zoom:0.88, rot: 0.010, curve:OM.ease.sineInOut },
+  { t:2.20, x:-1.15, y:0.18, zoom:0.90, rot:-0.012, curve:OM.ease.expoInOut },
+  { t:2.80, x:-1.05, y:0.48, zoom:0.87, rot: 0.008, curve:OM.ease.sineInOut },
+  { t:3.35, x: 0.00, y:0.25, zoom:0.93, rot:-0.006, curve:OM.ease.sineInOut },
+  { t:4.28, x: 0.95, y:0.12, zoom:0.88, rot: 0.006, curve:OM.ease.sineInOut },
+  { t:4.95, x: 1.85, y:0.08, zoom:0.99, rot:-0.008, curve:OM.ease.sineInOut },
+  { t:5.55, x: 2.50, y:0.28, zoom:1.13, rot: 0.006, curve:OM.ease.sineInOut },
+  { t:6.15, x: 3.35, y:0.34, zoom:1.20, rot:-0.005, curve:OM.ease.sineInOut },
+  { t:6.90, x: 3.90, y:0.36, zoom:1.16, rot: 0.004, curve:OM.ease.sineInOut },
+  { t:7.35, x: 6.00, y:0.18, zoom:0.90, rot:-0.012, curve:OM.ease.expoInOut },
+  { t:7.95, x: 6.10, y:0.48, zoom:0.87, rot: 0.008, curve:OM.ease.sineInOut },
+  { t:8.60, x: 7.10, y:0.10, zoom:1.00, rot:-0.006, curve:OM.ease.sineInOut },
+  { t:9.45, x: 7.95, y:0.14, zoom:0.89, rot: 0.006, curve:OM.ease.sineInOut },
+  { t:10.05,x: 8.85, y:0.20, zoom:0.98, rot:-0.008, curve:OM.ease.sineInOut },
+  { t:10.80,x: 9.85, y:0.28, zoom:1.11, rot: 0.005, curve:OM.ease.sineInOut },
+  { t:11.55,x:10.00, y:0.36, zoom:1.21, rot:-0.004, curve:OM.ease.sineInOut },
+  { t:12.32,x:10.25, y:0.48, zoom:1.08, rot: 0.006, curve:OM.ease.sineInOut },
+  { t:T.whip, x:10.25, y:0.48, zoom:1.08, rot: 0.006 },
+  { t:T.home, x:-3.70, y:0.05, zoom:1.05, rot: 0.004, curve:OM.ease.expoInOut },
+  { t:DUR,  x:-3.70, y:0.05, zoom:0.97, rot: 0.004 },
+];
+const HITS = [ [T.love,5,11], [T.boom1,11,10], [T.clap1,13,10], [T.heart,6,11],
+  [T.on1,5,12], [T.on2,5,12], [T.on3,6,12], [T.boom2,11,10], [T.clap2,13,10],
+  [T.good,7,11], [T.come1,6,11], [T.come2,7,11], [T.now,10,10] ];
+const handEnv = t => sstep(0.05, 0.7, t) * (1 - sstep(6.55, 6.95, t) * 0.75) * (1 - sstep(12.3, 12.45, t));
+function camAt(t){
+  const c = OM.camera(t, KEYS);
+  const e = handEnv(t) * 0.035; // hand float operator (nol di napas/loop)
+  let lx = c.x + e*(Math.sin(1.7*t) + 0.6*Math.sin(2.9*t+1));
+  let lz = c.y + e*(Math.sin(1.3*t+2) + 0.5*Math.sin(3.3*t));
+  let roll = c.rot;
+  for (const h of HITS){
+    const s = OM.shake(t, h[0], { amp:h[1], decay:h[2], seed:Math.round(h[0]*100) });
+    lx += s.x*0.004; lz += s.y*0.004; roll += s.rot;
+  }
+  return { lx, lz, zoom:c.zoom, roll };
+}
+
+// jantung: lintasan pembawa (x,z) per beat + denyut
+const HEART_PATH = [
+  [T.clap1, 0.05, 1.05], [3.30, 1.0, 1.12], [T.heart, 2.25, 0.6],
+  [4.95, 2.7, 1.2], [5.55, 3.0, 1.12], [6.15, 3.95, 1.25], [6.90, 5.0, 1.1],
+  [T.boom2, 5.35, 0.78], [7.95, 7.2, 1.0], [8.60, 7.7, 1.12],
+  [9.45, 9.05, 0.85], [10.80, 10.9, 0.85], [11.55, 11.05, 0.8], [12.32, 11.15, 0.55],
+];
+function heartPos(t){
+  if (t <= HEART_PATH[0][0]) return [HEART_PATH[0][1], HEART_PATH[0][2]];
+  for (let i=1;i<HEART_PATH.length;i++){
+    if (t <= HEART_PATH[i][0]){
+      const a = HEART_PATH[i-1], b = HEART_PATH[i];
+      const k = OM.ease.sineInOut(seg(t, a[0], b[0]));
+      const hop = Math.sin(k*Math.PI) * 0.16; // lompat kecil antar titik
+      return [lerp(a[1],b[1],k), lerp(a[2],b[2],k), hop];
+    }
+  }
+  const L = HEART_PATH[HEART_PATH.length-1]; return [L[1], L[2], 0];
+}
+
+// ---------- animasi elemen f(t) ----------
+function placeEl(el, t){
+  const g = el.group;
+  if (el.kind === 'tape' || el.kind === 'scrap'){
+    const bob = Math.sin(t*1.4 + el.x*2.1) * 0.012;
+    g.position.set(el.x, el.y + bob, el.z);
+    g.rotation.y = el.rot + Math.sin(t*0.9 + el.x)*0.02;
+    g.visible = true;
+    return;
+  }
+  if (el.id === 'lovePencil' && t > 1.66){ g.visible = false; return; }
+  const tau = t - el.t0;
+  if (tau < -0.001){ g.visible = false; return; }
+  g.visible = true;
+  const k = spring(Math.max(0,tau), el.zeta, 15);       // overshoot 20-30% dari zeta
+  const kv = OM.springVel(Math.max(0,tau), el.zeta, 15);
+  const squash = clamp(Math.abs(kv)*0.055, 0, 0.3) * (tau < 0.55 ? 1 : 0);
+  if (el.kind === 'card'){
+    const dropK = spring(Math.max(0,tau), 0.62, 13);
+    const y = 0.02 + (el.lift||0) + Math.max(0, 1-dropK) * 1.25;  // jatuh dari atas meja
+    const wob = Math.sin(Math.max(0,tau)*17) * Math.exp(-6*Math.max(0,tau)) * 0.05;
+    let px = el.x, pz = el.z, prot = el.rot, pscale = 1;
+    if (el.push){
+      const pk = spring(Math.max(0, t - el.push[0]), 0.55, 9);
+      px += el.push[1]*pk; pz += el.push[2]*pk; prot += el.push[3]*pk;
+      pscale = lerp(1, el.push[4], clamp(pk,0,1));
+    }
+    g.position.set(px, y, pz);
+    g.rotation.set(wob, prot + wob*0.7, wob*0.6);
+    const s = Math.max(0.001, k) * pscale;
+    g.scale.set(s*(1+squash*0.55), 1, s*(1-squash));
+  } else if (el.kind === 'ink'){
+    // tinta tumbuh dari kiri (ditulis), bukan fade
+    const grow = clamp(spring(Math.max(0,tau), 0.7, 11), 0.001, 1.12);
+    let ox = 0, oz = 0;
+    if (el.push){ const pk = spring(Math.max(0, t - el.push[0]), 0.55, 9); ox = el.push[1]*pk; oz = el.push[2]*pk; }
+    g.position.set(el.x - el.w/2 + el.w*grow/2 + ox, 0, el.z + oz);
+    g.rotation.set(0, el.rot, 0);
+    g.scale.set(grow, 1, 1);
+  } else if (el.kind === 'heart'){
+    const p = heartPos(t);
+    const beatPulse = 1 + 0.09*Math.pow(Math.max(0, Math.sin((t-2.72)*6.55)), 3);
+    const s = Math.max(0.001, k) * beatPulse;
+    g.position.set(p[0], 0.02 + (p[2]||0), p[1]);
+    g.rotation.set(0, el.rot + Math.sin(t*2.2)*0.05, 0);
+    g.scale.set(s*(1+squash*0.4), 1, s*(1-squash*0.7));
+  }
+}
+
+let CAM = null, lastSeekT = -1;
+function seek(t){
+  lastSeekT = t;
+  const tt = (t >= RESET) ? 0 : t;             // keadaan loop di bawah smear whip
+  for (const id in els) placeEl(els[id], tt);
+  if (tt === 0 && t >= RESET){ /* frame-1 persis */ }
+  CAM = camAt(t);
+  const dist = 5.7 * CAM.zoom;
+  const eye = new THREE.Vector3(CAM.lx - 0.5*CAM.zoom, dist*0.94, CAM.lz + dist*0.52);
+  const look = new THREE.Vector3(CAM.lx, 0, CAM.lz);
+  camera.position.copy(eye);
+  camera.up.set(Math.sin(CAM.roll), Math.cos(CAM.roll), 0);
+  camera.lookAt(look);
+  sun.position.set(CAM.lx - 4.5, 7.5, CAM.lz + 3.2);
+  sun.target.position.set(CAM.lx, 0, CAM.lz);
+  renderer.render(scene, camera);
+  return true;
+}
+
+// ---------- kontrak onetake: track / motion / meta / legible / events ----------
+const V = new THREE.Vector3();
+function screenBox(el){
+  const g = el.group;
+  if (!g.visible) return { x:-9999, y:-9999, w:1, h:1, op:0 };
+  const pts = [[-el.w/2,-el.h/2],[el.w/2,-el.h/2],[el.w/2,el.h/2],[-el.w/2,el.h/2]];
+  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+  for (const p of pts){
+    V.set(p[0], 0, p[1]).applyMatrix4(g.matrixWorld).project(camera);
+    const sx = (V.x*0.5+0.5)*1920, sy = (-V.y*0.5+0.5)*1080;
+    x0=Math.min(x0,sx); x1=Math.max(x1,sx); y0=Math.min(y0,sy); y1=Math.max(y1,sy);
+  }
+  return { x:x0, y:y0, w:Math.max(1,x1-x0), h:Math.max(1,y1-y0), op:1 };
+}
+window.__track = (t)=>{
+  if (t !== lastSeekT) seek(t); scene.updateMatrixWorld(true);
+  const out = {};
+  for (const id in els) out[id] = screenBox(els[id]);
+  return out;
+};
+const ANCHORS = [];
+for (let x=-5.5;x<=11;x+=1.4) for (const z of [-1.6,0,1.6]) ANCHORS.push([x,z]);
+function projAt(t, x, z){
+  const c = camAt(t), dist = 5.7*c.zoom;
+  const cam = new THREE.PerspectiveCamera(40, 1920/1080, 0.1, 60);
+  cam.position.set(c.lx - 0.5*c.zoom, dist*0.94, c.lz + dist*0.52);
+  cam.up.set(Math.sin(c.roll), Math.cos(c.roll), 0);
+  cam.lookAt(c.lx, 0, c.lz); cam.updateMatrixWorld(true);
+  const v = new THREE.Vector3(x,0,z).project(cam);
+  return [(v.x*0.5+0.5)*1920, (-v.y*0.5+0.5)*1080];
+}
+window.__motion = (t0, t1)=>{
+  let d = 0;
+  for (const a of ANCHORS){
+    const p = projAt(t0, a[0], a[1]), q = projAt(t1, a[0], a[1]);
+    if (Math.abs(p[0])<4000 && Math.abs(q[0])<4000)
+      d = Math.max(d, Math.hypot(p[0]-q[0], p[1]-q[1]));
+  }
+  return d;
+};
+window.__meta = { dur:DUR, fps:FPS, w:1920, h:1080,
+  inFrame:{ love:[1.55,1.95], boom1:[2.25,3.05], clap1:[2.9,3.0], heartWord:[4.3,4.8],
+            boom2:[7.4,8.2], good:[9.45,9.9], come2:[11.25,12.1], now:[12.34,12.4] } };
+window.__events = ()=> HITS.map(h=>({ t:h[0], kind:'hit' }));
+window.__legible = (t)=>{
+  const wins = [ ['love',1.55,1.95],['boom1',2.25,3.05],['heartWord',4.3,4.8],
+                 ['boom2',7.4,8.2],['good',9.45,9.9],['come2',11.25,12.1],['now',12.3,12.4] ];
+  if (t !== lastSeekT) seek(t); scene.updateMatrixWorld(true);
+  return wins.filter(w=> t>=w[1] && t<=w[2]).map(w=>{
+    const b = screenBox(els[w[0]]);
+    return { id:w[0], em:b.h, squash:+(b.h/Math.max(1,b.w)).toFixed(3) };
+  });
+};
+window.__seek = async (t)=>{ seek(t); return true; };
+window.__ready = (async ()=>{
+  const f1 = new FontFace('StampCond', 'url(' + window.FONT_STAMP + ')', { weight:'900' });
+  const f2 = new FontFace('HandNote', 'url(' + window.FONT_HAND + ')');
+  await Promise.all([f1.load(), f2.load()]);
+  document.fonts.add(f1); document.fonts.add(f2);
+  const img = new Image();
+  await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src = window.PAPER_JPG; });
+  const paperTex = new THREE.Texture(img);
+  paperTex.needsUpdate = true;
+  buildDesk(paperTex);
+  buildScene();
+  seek(0);
+  return true;
+})();
+
+// preview manual: ?t=6.4&hud / ?play
+const qs = new URLSearchParams(location.search);
+if (qs.has('t') || qs.has('play')){
+  window.__ready.then(()=>{
+    const hud = document.getElementById('hud');
+    if (qs.has('hud')) hud.style.display = 'block';
+    if (qs.has('play')){
+      const t0 = performance.now();
+      const tick = ()=>{ const t = ((performance.now()-t0)/1000) % DUR; seek(t);
+        hud.textContent = 't=' + t.toFixed(2); requestAnimationFrame(tick); };
+      tick();
+    } else {
+      const t = parseFloat(qs.get('t')||'0'); seek(t);
+      hud.textContent = 't=' + t.toFixed(2);
+    }
+  });
+}
+</script>
+</body>
+</html>
