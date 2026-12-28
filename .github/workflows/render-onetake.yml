@@ -3,16 +3,19 @@ name: Render OneTake Final
 # Studio onetake: komposisi HTML __seek(t) + Three.js dirender per chunk
 # frame secara paralel, lalu digabung + mux audio. Terpisah dari workflow
 # Remotion lama (render.yml) yang tidak diubah sama sekali.
+# Paket aktif: Hotel Room spion+genangan, final 1080x1080, 687 frame, 30fps.
+
 on:
   push:
     paths:
       - "onetake-inbox/**"
+      - ".github/workflows/render-onetake.yml"
   workflow_dispatch:
     inputs:
       chunks:
         description: "Jumlah mesin paralel"
         required: true
-        default: 10
+        default: 12
         type: number
 
 concurrency:
@@ -20,9 +23,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TOTAL_FRAMES: "380"
+  TOTAL_FRAMES: "687"
   FPS: "30"
-  PKG: onetake-inbox/boom-clap
+  PKG: onetake-inbox/hotel-room-spion
 
 jobs:
   prepare:
@@ -36,11 +39,11 @@ jobs:
       - name: Validasi paket dan scan secret
         run: |
           set -euo pipefail
-          for f in comp.html motion.js three.bundle.js paper.js font_stamp.js font_hand.js render_chunk.py audio-v2.wav.b64; do
+          for f in comp.html motion.js three.bundle.js font_stamp.js font_hand.js render_chunk.py audio.flac.b64; do
             test -s "$PKG/$f" || { echo "::error::Paket kurang $f"; exit 1; }
           done
           # Repo publik: tolak pola kunci/token yang jelas di file teks paket.
-          if grep -RInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' "$PKG" --exclude='*.b64' --exclude='three.bundle.js' --exclude='font_stamp.js' --exclude='paper.js'; then
+          if grep -RInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' "$PKG" --exclude='*.b64' --exclude='three.bundle.js' --exclude='font_stamp.js'; then
             echo "::error::Pola secret terdeteksi di paket"; exit 1
           fi
           echo "Paket lengkap, total frame $TOTAL_FRAMES, scan secret bersih."
@@ -48,7 +51,7 @@ jobs:
       - name: Hitung rentang frame per chunk
         id: plan
         env:
-          CHUNKS: ${{ inputs.chunks || 10 }}
+          CHUNKS: ${{ inputs.chunks || 12 }}
         run: |
           set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -60,6 +63,7 @@ jobs:
               if start <= end:
                   items.append({"index": i, "start": start, "end": end})
           assert sum(x["end"] - x["start"] + 1 for x in items) == total
+          assert items[0]["start"] == 0 and items[-1]["end"] == total - 1
           print("matrix=" + json.dumps({"include": items}))
           PY
           echo "Rencana: $TOTAL_FRAMES frame dalam $CHUNKS chunk"
@@ -83,19 +87,19 @@ jobs:
           pip install --quiet playwright pillow numpy
           python -m playwright install --with-deps chromium
           command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-      - name: Render chunk frame ${{ matrix.start }}-${{ matrix.end }} 1920x1080 shutter 180
+      - name: Render chunk frame ${{ matrix.start }}-${{ matrix.end }} 1080x1080 shutter 180
         run: |
           set -euo pipefail
           mkdir -p out
           python "$PKG/render_chunk.py" "$PKG/comp.html" \
             --out "out/chunk-${{ matrix.index }}.mp4" \
             --start-frame ${{ matrix.start }} --end-frame ${{ matrix.end }} \
-            --scale 1 --fps 30 --shutter 180 --gap 12 --workers 3 --crf 16
+            --scale 1.5 --fps 30 --shutter 180 --gap 12 --workers 3 --crf 16
           EXPECTED=$(( ${{ matrix.end }} - ${{ matrix.start }} + 1 ))
           GOT=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height -of csv=p=0 "out/chunk-${{ matrix.index }}.mp4")
           echo "chunk ${{ matrix.index }}: $GOT (frame diharapkan $EXPECTED)"
           echo "$GOT" | grep -q ",$EXPECTED$" || { echo "::error::Jumlah frame chunk salah"; exit 1; }
-          echo "$GOT" | grep -q "^1920,1080," || { echo "::error::Resolusi chunk bukan 1920x1080"; exit 1; }
+          echo "$GOT" | grep -q "^1080,1080," || { echo "::error::Resolusi chunk bukan 1080x1080"; exit 1; }
       - name: Upload artifact chunk
         uses: actions/upload-artifact@v4
         with:
@@ -119,26 +123,26 @@ jobs:
           merge-multiple: true
       - name: Install ffmpeg
         run: command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-      - name: Merge 380 frame dan mux audio kontinu
+      - name: Merge 687 frame dan mux audio kontinu
         run: |
           set -euo pipefail
           ls -lh chunks/
           mkdir -p out
-          # Urut numerik chunk-0..chunk-9, bukan leksikografik.
+          # Urut numerik chunk-0..chunk-11, bukan leksikografik.
           ls chunks/chunk-*.mp4 | sort -t- -k2 -n | sed "s|^|file '$PWD/|;s|$|'|" > out/concat.txt
           cat out/concat.txt
-          base64 -d "$PKG/audio-v2.wav.b64" > out/audio-v2.wav
-          ffprobe -v error -show_entries format=duration -of csv=p=0 out/audio-v2.wav
-          ffmpeg -v error -y -f concat -safe 0 -i out/concat.txt -i out/audio-v2.wav \
+          base64 -d "$PKG/audio.flac.b64" > out/audio.flac
+          ffprobe -v error -show_entries format=duration -of csv=p=0 out/audio.flac
+          ffmpeg -v error -y -f concat -safe 0 -i out/concat.txt -i out/audio.flac \
             -map 0:v:0 -map 1:a:0 \
             -vf "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv" \
             -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p -profile:v high -level 5.2 \
-            -r 30 -frames:v 380 \
+            -r 30 -frames:v 687 \
             -af apad -c:a aac -b:a 256k -shortest \
             -movflags +faststart out/final.mp4
           GOT=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height,r_frame_rate -of csv=p=0 out/final.mp4)
           echo "final: $GOT"
-          echo "$GOT" | grep -q "^1920,1080,30/1,380$" || { echo "::error::Final bukan 1920x1080 30fps 380 frame"; exit 1; }
+          echo "$GOT" | grep -q "^1080,1080,30/1,687$" || { echo "::error::Final bukan 1080x1080 30fps 687 frame"; exit 1; }
           ffprobe -v error -show_entries stream=codec_type,codec_name -show_entries format=duration,size out/final.mp4
           ls -lh out/final.mp4
       - name: Upload MP4 final onetake
