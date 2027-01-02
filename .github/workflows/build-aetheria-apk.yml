@@ -1,0 +1,33 @@
+name: build-aetheria-apk
+on:
+  push:
+    paths: ['aetheria-app.zip', '.github/workflows/build-aetheria-apk.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/setup-java@v4
+        with: { distribution: 'temurin', java-version: '21' }
+      - name: unzip app
+        run: |
+          rm -rf aetheria-app && mkdir aetheria-app
+          unzip -q aetheria-app.zip -d aetheria-app
+          ls aetheria-app
+      - name: install + sync
+        working-directory: aetheria-app
+        run: |
+          npm install --no-audit --no-fund
+          npx cap sync android
+      - name: build debug apk
+        working-directory: aetheria-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aetheria-debug-apk
+          path: aetheria-app/android/app/build/outputs/apk/debug/app-debug.apk
